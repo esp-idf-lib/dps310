@@ -120,6 +120,12 @@ compensated with another is wrong. The driver keeps the last rates in
 ``dev->p_rate`` and ``dev->t_rate`` for exactly this reason; change the
 hardware registers through the setters, not behind the driver's back.
 
+Changing the oversampling while the FIFO is enabled empties the FIFO: the
+entries already in it were taken with the old resolution and cannot be
+compensated with the new one. The compensated reads also need a descriptor
+that went through ``dps310_init()``, because they rely on the cached rates;
+before that they return ``ESP_ERR_INVALID_STATE`` instead of guessing.
+
 Oversampling above 8 times needs the result bit-shift: the hardware shifts the
 result to a 24-bit value before the driver scales it. ``dps310_init()``
 therefore returns ``ESP_ERR_INVALID_ARG`` when the oversampling is above 8 and

@@ -349,9 +349,9 @@ typedef struct
 #define DPS310_REG_RESET_FIFO_FLUSH_MASK    (1 << 7)
 #define DPS310_REG_RESET_SOFT_RST_MASK      (0x0f)
 #define DPS310_REG_PRS_CFG_PM_RATE_MASK     (0b111 << 4)
-#define DPS310_REG_PRS_CFG_TMP_RATE_MASK    (0b111 << 4)
+#define DPS310_REG_TMP_CFG_TMP_RATE_MASK    (0b111 << 4)
 #define DPS310_REG_PRS_CFG_PM_PRC_MASK      (0b1111)
-#define DPS310_REG_PRS_CFG_TMP_EXT_MASK     (1 << 7)
+#define DPS310_REG_TMP_CFG_TMP_EXT_MASK     (1 << 7)
 #define DPS310_REG_TMP_CFG_TMP_PRC_MASK     (0b1111)
 #define DPS310_REG_CFG_REG_INT_HL_MASK      (1 << 7)
 #define DPS310_REG_CFG_REG_INT_FIFO_MASK    (1 << 6)
@@ -398,7 +398,7 @@ typedef struct
 
 /* 4.8 FIFO Operation */
 #define DPS310_REG_FIFO     DPS310_REG_PRS_B2   //! Resister address of FIFO.
-#define DPS310_FIFO_EMPTY   (0xff800000)        //! the value of two's complement in the resisters when no measurement is in the FIFO.
+#define DPS310_FIFO_EMPTY   ((int32_t)0xff800000)        //! the value of two's complement in the resisters when no measurement is in the FIFO.
 
 /* See 8.9 Soft Reset and FIFO flush (RESET) */
 #define DPS310_FIFO_FLUSH_VALUE (1 << 7)
@@ -757,6 +757,11 @@ esp_err_t dps310_enable_fifo(dps310_t *dev, bool enable);
  *
  * The real raw value is 2's complement. The function internally converts the
  * value from the 2's complement to an `int32_t` number.
+ *
+ * @note The function does not take the device mutex, so a concurrent call on
+ * the same descriptor interleaves with it. `dps310_read_temp()`,
+ * `dps310_read_pressure()` and `dps310_read_fifo()` serialize the whole
+ * exchange themselves.
  *
  * @param[in] dev The device descriptor.
  * @param[in] reg Either `DPS310_REG_TMP_B2` or `DPS310_REG_PRS_B2`.

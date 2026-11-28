@@ -167,7 +167,8 @@ void dps310_task(void *pvParameters)
     while (1)
     {
 
-        vTaskDelay(pdMS_TO_TICKS(1));
+        /* one tick even at 100 Hz, where 1 ms rounds down to zero */
+        vTaskDelay(1);
 
         /* Skip when FIFO is empty, read FIFO when FIFO is not empty */
         err = dps310_is_fifo_empty(&dev, &fifo_is_empty);
@@ -182,11 +183,16 @@ void dps310_task(void *pvParameters)
         }
 
         err = dps310_read_fifo(&dev, &measurement);
+        if (err == ESP_ERR_INVALID_STATE)
+        {
+            /* the FIFO held pressure taken before any temperature sample */
+            ESP_LOGW(TAG, "skipping a pressure sample without a temperature");
+            continue;
+        }
         if (err != ESP_OK)
         {
             ESP_LOGE(TAG, "dps310_read_fifo(): %s", esp_err_to_name(err));
             goto fail;
-
         }
 
         /* In the log output, there should be two pressure measurements,
