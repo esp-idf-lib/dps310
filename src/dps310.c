@@ -454,11 +454,10 @@ fail:
 
 esp_err_t dps310_get_rate_p(dps310_t *dev, dps310_pm_rate_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_RATE_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_RATE_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -478,11 +477,10 @@ esp_err_t dps310_set_rate_p(dps310_t *dev, dps310_pm_rate_t value)
 
 esp_err_t dps310_get_rate_t(dps310_t *dev, dps310_tmp_rate_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_RATE_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_RATE_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -521,11 +519,10 @@ fail:
 
 esp_err_t dps310_get_oversampling_p(dps310_t *dev, dps310_pm_oversampling_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_PRC_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_PRC_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -539,10 +536,9 @@ esp_err_t dps310_set_oversampling_p(dps310_t *dev, dps310_pm_oversampling_t valu
     if (!enum_in_range((unsigned)value, 0x7))
         return ESP_ERR_INVALID_ARG;
 
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev);
-    err = _update_reg(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_PRC_MASK, value);
+
+    esp_err_t err = _update_reg(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_PRC_MASK, value);
     if (err == ESP_OK)
     {
         /* XXX when new p_rate is available, always keep it in dev as a cache */
@@ -553,11 +549,10 @@ esp_err_t dps310_set_oversampling_p(dps310_t *dev, dps310_pm_oversampling_t valu
 
 esp_err_t dps310_get_oversampling_t(dps310_t *dev, dps310_tmp_oversampling_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_TMP_CFG_TMP_PRC_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_TMP_CFG_TMP_PRC_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -571,10 +566,9 @@ esp_err_t dps310_set_oversampling_t(dps310_t *dev, dps310_tmp_oversampling_t val
     if (!enum_in_range((unsigned)value, 0x7))
         return ESP_ERR_INVALID_ARG;
 
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev);
-    err = _update_reg(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_TMP_CFG_TMP_PRC_MASK, value);
+
+    esp_err_t err = _update_reg(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_TMP_CFG_TMP_PRC_MASK, value);
     if (err == ESP_OK)
     {
         /* XXX when new t_rate is available, always keep it in dev as a cache */
@@ -585,11 +579,10 @@ esp_err_t dps310_set_oversampling_t(dps310_t *dev, dps310_tmp_oversampling_t val
 
 esp_err_t dps310_get_tmp_ext(dps310_t *dev, dps310_tmp_src_ext_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_EXT_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_EXT_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -619,11 +612,10 @@ esp_err_t dps310_set_tmp_coef_ext(dps310_t *dev, dps310_tmp_src_ext_t value)
 
 esp_err_t dps310_get_int_hl(dps310_t *dev, dps310_int_hl_active_level_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_HL_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_HL_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -643,11 +635,10 @@ esp_err_t dps310_set_int_hl(dps310_t *dev, dps310_int_hl_active_level_t value)
 
 esp_err_t dps310_get_int_fifo(dps310_t *dev, dps310_int_fifo_mode_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_FIFO_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_FIFO_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -667,11 +658,10 @@ esp_err_t dps310_set_int_fifo(dps310_t *dev, dps310_int_fifo_mode_t value)
 
 esp_err_t dps310_get_int_tmp(dps310_t *dev, dps310_int_tmp_mode_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_TMP_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_TMP_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -689,11 +679,10 @@ esp_err_t dps310_set_int_tmp(dps310_t *dev, dps310_int_tmp_mode_t value)
 
 esp_err_t dps310_get_int_prs(dps310_t *dev, dps310_int_prs_mode_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_PRS_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_PRS_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -713,11 +702,10 @@ esp_err_t dps310_set_int_prs(dps310_t *dev, dps310_int_prs_mode_t value)
 
 esp_err_t dps310_get_t_shift(dps310_t *dev, dps310_t_shift_mode_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_T_SHIFT_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_T_SHIFT_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -737,11 +725,10 @@ esp_err_t dps310_set_t_shift(dps310_t *dev, dps310_t_shift_mode_t value)
 
 esp_err_t dps310_get_p_shift(dps310_t *dev, dps310_p_shift_mode_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_P_SHIFT_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_P_SHIFT_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -761,11 +748,10 @@ esp_err_t dps310_set_p_shift(dps310_t *dev, dps310_p_shift_mode_t value)
 
 esp_err_t dps310_get_fifo_en(dps310_t *dev, dps310_fifo_en_mode_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_FIFO_EN_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_FIFO_EN_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -783,11 +769,10 @@ esp_err_t dps310_set_fifo_en(dps310_t *dev, dps310_fifo_en_mode_t value)
 
 esp_err_t dps310_get_spi_mode(dps310_t *dev, dps310_spi_mode_t *value)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_SPI_MODE_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_SPI_MODE_MASK, &v);
     if (err != ESP_OK)
         return err;
 
@@ -864,11 +849,10 @@ fail:
 
 esp_err_t dps310_get_mode(dps310_t *dev, dps310_mode_t *mode)
 {
-    uint8_t v = 0;
-    esp_err_t err = ESP_FAIL;
-
     CHECK_ARG(dev && mode);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_MEAS_CFG, DPS310_REG_MEAS_CFG_MEAS_CTRL_MASK, &v);
+
+    uint8_t v = 0;
+    esp_err_t err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_MEAS_CFG, DPS310_REG_MEAS_CFG_MEAS_CTRL_MASK, &v);
     if (err != ESP_OK)
         return err;
 
