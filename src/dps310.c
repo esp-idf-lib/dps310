@@ -34,7 +34,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_log.h>
-#include <esp_idf_lib_helpers.h>
 #include <esp_err.h>
 #include <i2cdev.h>
 
@@ -144,6 +143,9 @@ esp_err_t dps310_quirk(dps310_t *dev)
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "dps310_read_temp_wait(): %s", esp_err_to_name(err));
+        esp_err_t restore_err = dps310_set_mode(dev, original_mode);
+        if (restore_err != ESP_OK)
+            ESP_LOGE(TAG, "dps310_set_mode(): %s", esp_err_to_name(restore_err));
         goto fail;
     }
 
@@ -180,9 +182,7 @@ esp_err_t dps310_init_desc(dps310_t *dev, uint8_t addr, i2c_port_t port, gpio_nu
     dev->i2c_dev.addr = addr;
     dev->i2c_dev.cfg.sda_io_num = sda_gpio;
     dev->i2c_dev.cfg.scl_io_num = scl_gpio;
-#if HELPER_TARGET_IS_ESP32
     dev->i2c_dev.cfg.master.clk_speed = DPS310_I2C_FREQ_MAX_ESP_IDF_HZ;
-#endif
 
     ESP_LOGD(TAG, "Port: %u SCL: GPIO%i SDA: GPIO%i",
              port,
@@ -196,6 +196,8 @@ esp_err_t dps310_init_desc(dps310_t *dev, uint8_t addr, i2c_port_t port, gpio_nu
     }
     dev->pressure_s = DPS310_AVERAGE_SEA_LEVEL_PRESSURE_Pa;
     dev->offset = 0;
+    dev->t_raw = 0;
+    dev->t_raw_rate = 0xFF;
 
 fail:
     return err;
@@ -215,6 +217,56 @@ esp_err_t dps310_free_desc(dps310_t *dev)
 fail:
     return err;
 }
+
+static bool mode_valid(dps310_mode_t mode)
+{
+    switch (mode)
+    {
+        case DPS310_MODE_STANDBY:
+        case DPS310_MODE_COMMAND_PRESSURE:
+        case DPS310_MODE_COMMAND_TEMPERATURE:
+        case DPS310_MODE_BACKGROUND_PRESSURE:
+        case DPS310_MODE_BACKGROUND_TEMPERATURE:
+        case DPS310_MODE_BACKGROUND_ALL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool enum_in_range(unsigned value, unsigned max_value)
+{
+    return value <= max_value;
+}
+
+static bool config_valid(const dps310_config_t *config)
+{
+    if (!enum_in_range((unsigned)config->pm_rate, 0x7) ||
+            !enum_in_range((unsigned)config->pm_oversampling, 0x7) ||
+            !enum_in_range((unsigned)config->tmp_rate, 0x7) ||
+            !enum_in_range((unsigned)config->tmp_oversampling, 0x7))
+        return false;
+
+    if (!enum_in_range((unsigned)config->tmp_src, 0x1) ||
+            !enum_in_range((unsigned)config->tmp_coef, 0x1) ||
+            !enum_in_range((unsigned)config->int_fifo_mode, 0x1) ||
+            !enum_in_range((unsigned)config->int_tmp_mode, 0x1) ||
+            !enum_in_range((unsigned)config->int_prs_mode, 0x1) ||
+            !enum_in_range((unsigned)config->t_shift_mode, 0x1) ||
+            !enum_in_range((unsigned)config->p_shift_mode, 0x1) ||
+            !enum_in_range((unsigned)config->fifo_en_mode, 0x1) ||
+            !enum_in_range((unsigned)config->spi_mode, 0x1))
+        return false;
+
+    if (config->tmp_oversampling > DPS310_TMP_PRC_8 && config->t_shift_mode != DPS310_T_SHIFT_ENABLE)
+        return false;
+    if (config->pm_oversampling > DPS310_PM_PRC_8 && config->p_shift_mode != DPS310_P_SHIFT_ENABLE)
+        return false;
+
+    return true;
+}
+
+static esp_err_t pressure_to_altitude(float pressure, float pressure_s, float *altitude);
 
 static int pow_int(int base, int x)
 {
@@ -241,6 +293,15 @@ esp_err_t dps310_init(dps310_t *dev, dps310_config_t *config)
     if (config == NULL)
     {
         ESP_LOGE(TAG, "dps310_init(): invalid config");
+        err = ESP_ERR_INVALID_ARG;
+        goto fail;
+    }
+
+    /* Validate the whole configuration before the first I2C access: a bad value
+     * must not leave the sensor reset and half-configured. */
+    if (!config_valid(config))
+    {
+        ESP_LOGE(TAG, "Invalid configuration: a field is outside its enumeration or the oversampling needs the result shift");
         err = ESP_ERR_INVALID_ARG;
         goto fail;
     }
@@ -312,6 +373,15 @@ esp_err_t dps310_init(dps310_t *dev, dps310_config_t *config)
     {
         goto fail;
     }
+
+    /* COEF_SRCE selects which coefficient set the chip reports; the ones read
+     * before the register was written belong to the previous source */
+    err = dps310_get_coef(dev);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "dps310_get_coef(): %s", esp_err_to_name(err));
+        goto fail;
+    }
     if (config->tmp_src != config->tmp_coef)
     {
 
@@ -342,7 +412,9 @@ esp_err_t dps310_init(dps310_t *dev, dps310_config_t *config)
     ESP_LOGD(TAG, "Temperature result bit-shift: %s", config->t_shift_mode == DPS310_T_SHIFT_ENABLE ? "enabled" : "disabled");
     if (config->tmp_oversampling > DPS310_TMP_PRC_8 && config->t_shift_mode != DPS310_T_SHIFT_ENABLE)
     {
-        ESP_LOGW(TAG, "Temperature result bit-shift must be enabled, but is disabled. Set DPS310_T_SHIFT_ENABLE");
+        ESP_LOGE(TAG, "Temperature result bit-shift must be enabled for oversampling above 8 times");
+        err = ESP_ERR_INVALID_ARG;
+        goto fail;
     }
     err = dps310_set_t_shift(dev, config->t_shift_mode);
     if (err != ESP_OK)
@@ -353,7 +425,9 @@ esp_err_t dps310_init(dps310_t *dev, dps310_config_t *config)
     ESP_LOGD(TAG, "Pressure result bit-shift: %s", config->p_shift_mode == DPS310_P_SHIFT_ENABLE ? "enabled" : "disabled");
     if (config->pm_oversampling > DPS310_PM_PRC_8 && config->p_shift_mode != DPS310_P_SHIFT_ENABLE)
     {
-        ESP_LOGW(TAG, "Pressure result bit-shift must be enabled, but is disabled. Set DPS310_P_SHIFT_ENABLE");
+        ESP_LOGE(TAG, "Pressure result bit-shift must be enabled for oversampling above 8 times");
+        err = ESP_ERR_INVALID_ARG;
+        goto fail;
     }
     err = dps310_set_p_shift(dev, config->p_shift_mode);
     if (err != ESP_OK)
@@ -368,6 +442,10 @@ esp_err_t dps310_init(dps310_t *dev, dps310_config_t *config)
         goto fail;
     }
 
+    /* the temperature read by the quirk belongs to the previous configuration */
+    dev->t_raw = 0;
+    dev->t_raw_rate = 0xFF;
+
     err = ESP_OK;
 
 fail:
@@ -376,13 +454,23 @@ fail:
 
 esp_err_t dps310_get_rate_p(dps310_t *dev, dps310_pm_rate_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_RATE_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_RATE_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_pm_rate_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_rate_p(dps310_t *dev, dps310_pm_rate_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x7))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_RATE_MASK, value);
@@ -390,13 +478,23 @@ esp_err_t dps310_set_rate_p(dps310_t *dev, dps310_pm_rate_t value)
 
 esp_err_t dps310_get_rate_t(dps310_t *dev, dps310_tmp_rate_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_RATE_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_RATE_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_tmp_rate_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_rate_t(dps310_t *dev, dps310_tmp_rate_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x7))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_RATE_MASK, value);
@@ -423,20 +521,24 @@ fail:
 
 esp_err_t dps310_get_oversampling_p(dps310_t *dev, dps310_pm_oversampling_t *value)
 {
+    uint8_t v = 0;
     esp_err_t err = ESP_FAIL;
 
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_PRC_MASK, (uint8_t *)value);
-    if (err == ESP_OK)
-    {
-        /* XXX when new p_rate is available, always keep it in dev as a cache */
-        dev->p_rate = *value;
-    }
-    return err;
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_PRS_CFG, DPS310_REG_PRS_CFG_PM_PRC_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_pm_oversampling_t)v;
+    dev->p_rate = (dps310_pm_oversampling_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_oversampling_p(dps310_t *dev, dps310_pm_oversampling_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x7))
+        return ESP_ERR_INVALID_ARG;
+
     esp_err_t err = ESP_FAIL;
 
     CHECK_ARG(dev);
@@ -451,20 +553,24 @@ esp_err_t dps310_set_oversampling_p(dps310_t *dev, dps310_pm_oversampling_t valu
 
 esp_err_t dps310_get_oversampling_t(dps310_t *dev, dps310_tmp_oversampling_t *value)
 {
+    uint8_t v = 0;
     esp_err_t err = ESP_FAIL;
 
     CHECK_ARG(dev && value);
-    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_TMP_CFG_TMP_PRC_MASK, (uint8_t *)value);
-    if (err == ESP_OK)
-    {
-        /* XXX when new t_rate is available, always keep it in dev as a cache */
-        dev->t_rate = *value;
-    }
-    return err;
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_TMP_CFG_TMP_PRC_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_tmp_oversampling_t)v;
+    dev->t_rate = (dps310_tmp_oversampling_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_oversampling_t(dps310_t *dev, dps310_tmp_oversampling_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x7))
+        return ESP_ERR_INVALID_ARG;
+
     esp_err_t err = ESP_FAIL;
 
     CHECK_ARG(dev);
@@ -479,13 +585,23 @@ esp_err_t dps310_set_oversampling_t(dps310_t *dev, dps310_tmp_oversampling_t val
 
 esp_err_t dps310_get_tmp_ext(dps310_t *dev, dps310_tmp_src_ext_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_EXT_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_EXT_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_tmp_src_ext_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_tmp_ext(dps310_t *dev, dps310_tmp_src_ext_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_TMP_CFG, DPS310_REG_PRS_CFG_TMP_EXT_MASK, value);
@@ -493,6 +609,9 @@ esp_err_t dps310_set_tmp_ext(dps310_t *dev, dps310_tmp_src_ext_t value)
 
 esp_err_t dps310_set_tmp_coef_ext(dps310_t *dev, dps310_tmp_src_ext_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_COEF_SRCE, DPS310_REG_COEF_SRCE_MASK, value);
@@ -500,13 +619,23 @@ esp_err_t dps310_set_tmp_coef_ext(dps310_t *dev, dps310_tmp_src_ext_t value)
 
 esp_err_t dps310_get_int_hl(dps310_t *dev, dps310_int_hl_active_level_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_HL_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_HL_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_int_hl_active_level_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_int_hl(dps310_t *dev, dps310_int_hl_active_level_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_PRS_CFG_TMP_EXT_MASK, value);
@@ -514,13 +643,23 @@ esp_err_t dps310_set_int_hl(dps310_t *dev, dps310_int_hl_active_level_t value)
 
 esp_err_t dps310_get_int_fifo(dps310_t *dev, dps310_int_fifo_mode_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_FIFO_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_FIFO_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_int_fifo_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_int_fifo(dps310_t *dev, dps310_int_fifo_mode_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_FIFO_MASK, value);
@@ -528,25 +667,45 @@ esp_err_t dps310_set_int_fifo(dps310_t *dev, dps310_int_fifo_mode_t value)
 
 esp_err_t dps310_get_int_tmp(dps310_t *dev, dps310_int_tmp_mode_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_TMP_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_TMP_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_int_tmp_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_int_tmp(dps310_t *dev, dps310_int_tmp_mode_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_TMP_MASK, value);
 }
 
 esp_err_t dps310_get_int_prs(dps310_t *dev, dps310_int_prs_mode_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_PRS_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_PRS_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_int_prs_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_int_prs(dps310_t *dev, dps310_int_prs_mode_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_INT_PRS_MASK, value);
@@ -554,13 +713,23 @@ esp_err_t dps310_set_int_prs(dps310_t *dev, dps310_int_prs_mode_t value)
 
 esp_err_t dps310_get_t_shift(dps310_t *dev, dps310_t_shift_mode_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_T_SHIFT_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_T_SHIFT_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_t_shift_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_t_shift(dps310_t *dev, dps310_t_shift_mode_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_T_SHIFT_MASK, value);
@@ -568,13 +737,23 @@ esp_err_t dps310_set_t_shift(dps310_t *dev, dps310_t_shift_mode_t value)
 
 esp_err_t dps310_get_p_shift(dps310_t *dev, dps310_p_shift_mode_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_P_SHIFT_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_P_SHIFT_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_p_shift_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_p_shift(dps310_t *dev, dps310_p_shift_mode_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_P_SHIFT_MASK, value);
@@ -582,25 +761,45 @@ esp_err_t dps310_set_p_shift(dps310_t *dev, dps310_p_shift_mode_t value)
 
 esp_err_t dps310_get_fifo_en(dps310_t *dev, dps310_fifo_en_mode_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_FIFO_EN_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_FIFO_EN_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_fifo_en_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_fifo_en(dps310_t *dev, dps310_fifo_en_mode_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_FIFO_EN_MASK, value);
 }
 
 esp_err_t dps310_get_spi_mode(dps310_t *dev, dps310_spi_mode_t *value)
 {
-    CHECK_ARG(dev && value);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
 
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_SPI_MODE_MASK, (uint8_t *)value);
+    CHECK_ARG(dev && value);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_SPI_MODE_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *value = (dps310_spi_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_spi_mode(dps310_t *dev, dps310_spi_mode_t value)
 {
+    if (!enum_in_range((unsigned)value, 0x1))
+        return ESP_ERR_INVALID_ARG;
+
     CHECK_ARG(dev);
 
     return _update_reg(&dev->i2c_dev, DPS310_REG_CFG_REG, DPS310_REG_CFG_REG_SPI_MODE_MASK, value);
@@ -665,11 +864,23 @@ fail:
 
 esp_err_t dps310_get_mode(dps310_t *dev, dps310_mode_t *mode)
 {
-    return _read_reg_mask(&dev->i2c_dev, DPS310_REG_MEAS_CFG, DPS310_REG_MEAS_CFG_MEAS_CTRL_MASK, (uint8_t *)mode);
+    uint8_t v = 0;
+    esp_err_t err = ESP_FAIL;
+
+    CHECK_ARG(dev && mode);
+    err = _read_reg_mask(&dev->i2c_dev, DPS310_REG_MEAS_CFG, DPS310_REG_MEAS_CFG_MEAS_CTRL_MASK, &v);
+    if (err != ESP_OK)
+        return err;
+
+    *mode = (dps310_mode_t)v;
+    return ESP_OK;
 }
 
 esp_err_t dps310_set_mode(dps310_t *dev, dps310_mode_t mode)
 {
+    if (!mode_valid(mode))
+        return ESP_ERR_INVALID_ARG;
+
     return _update_reg(&dev->i2c_dev, DPS310_REG_MEAS_CFG, DPS310_REG_MEAS_CFG_MEAS_CTRL_MASK, mode);
 }
 
@@ -743,7 +954,7 @@ static float raw_to_scaled(int32_t raw, uint8_t rate)
     return (float)raw / (float)k;
 }
 
-static float compensate_temp(dps310_t *dev, uint32_t T_raw, uint8_t rate)
+static float compensate_temp(dps310_t *dev, int32_t T_raw, uint8_t rate)
 {
 
     /* 4.9.2 How to Calculate Compensated Temperature Values */
@@ -864,6 +1075,7 @@ esp_err_t dps310_read_temp(dps310_t *dev, float *temperature)
 
     /* XXX when latest t_raw is available, always keep it in dev as a cache */
     dev->t_raw = T_raw;
+    dev->t_raw_rate = (uint8_t)rate;
     *temperature = compensate_temp(dev, dev->t_raw, rate);
 fail:
     return err;
@@ -953,7 +1165,9 @@ static esp_err_t dps310_read_reg_sensor_raw(dps310_t *dev, uint8_t reg, int32_t 
         err = ESP_ERR_INVALID_ARG;
         goto fail;
     }
+    I2C_DEV_TAKE_MUTEX(&dev->i2c_dev);
     err = i2c_dev_read_reg(&dev->i2c_dev, reg, reg_values, DPS310_REG_SENSOR_VALUE_LEN);
+    I2C_DEV_GIVE_MUTEX(&dev->i2c_dev);
     *value = (uint32_t)reg_values[0] << 16 | (uint32_t)reg_values[1] << 8 | (uint32_t)reg_values[2];
     ESP_LOGD(TAG, "reg_values: %" PRIi32, *value);
     if (err != ESP_OK)
@@ -1021,10 +1235,17 @@ esp_err_t dps310_read_fifo(dps310_t *dev, dps310_fifo_measurement_t *measurement
             /* XXX when new t_raw is available, always keep it in dev as a
              * cache */
             dev->t_raw = raw_value;
+            dev->t_raw_rate = dev->t_rate;
             break;
             ;;
         case DPS310_MEASUREMENT_PRESSURE:
             ESP_LOGD(TAG, "DPS310_MEASUREMENT_PRESSURE: raw_value: %" PRIi32, raw_value);
+            if (dev->t_raw_rate != dev->t_rate)
+            {
+                ESP_LOGE(TAG, "No temperature sample with the current oversampling: read a temperature first");
+                err = ESP_ERR_INVALID_STATE;
+                goto fail;
+            }
             measurement->result = compensate_pressure(dev, dev->t_raw, dev->t_rate, raw_value, dev->p_rate);
             break;
             ;;
@@ -1055,9 +1276,21 @@ inline esp_err_t dps310_backgorund_stop(dps310_t *dev)
     return dps310_set_mode(dev, DPS310_MODE_STANDBY);
 }
 
-static int32_t dps310_calc_sea_level_pressure(float pressure, float altitude)
+static esp_err_t dps310_calc_sea_level_pressure(float pressure, float altitude, float *result)
 {
-    return (int32_t)(pressure / pow(1.0 - altitude / 44330, 5.255));
+    double base = 0;
+    double value = 0;
+
+    if (!isfinite(pressure) || pressure <= 0 || !isfinite(altitude) || altitude >= 44330)
+        return ESP_ERR_INVALID_ARG;
+
+    base = 1.0 - (double)altitude / 44330.0;
+    value = (double)pressure / pow(base, 5.255);
+    if (!isfinite(value) || value <= 0 || value > (double)INT32_MAX)
+        return ESP_ERR_INVALID_RESPONSE;
+
+    *result = (float)value;
+    return ESP_OK;
 }
 
 static inline float calc_altitude(float pressure, float pressure_s)
@@ -1071,26 +1304,67 @@ esp_err_t dps310_calibrate_altitude(dps310_t *dev, float altitude_real)
     float pressure = 0;
     float temperature = 0;
     float altitude_guess = 0;
+    float pressure_s = 0;
     dps310_pm_oversampling_t orig_oversmapling_p = 0;
     dps310_tmp_oversampling_t orig_oversmapling_t = 0;
+    dps310_t_shift_mode_t orig_t_shift = 0;
+    dps310_p_shift_mode_t orig_p_shift = 0;
+    dps310_mode_t orig_mode = 0;
+    esp_err_t restore_err = ESP_OK;
 
     CHECK_ARG(dev);
+    if (!isfinite(altitude_real) || altitude_real <= -1000 || altitude_real >= 44330)
+    {
+        ESP_LOGE(TAG, "Invalid altitude: %0.2f", altitude_real);
+        return ESP_ERR_INVALID_ARG;
+    }
 
-    /* keep original oversampling values */
+    /* keep original settings */
     err = dps310_get_oversampling_p(dev, &orig_oversmapling_p);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "dps310_get_oversampling_p(): %s", esp_err_to_name(err));
-        goto get_oversampling_fail;
+        goto get_settings_fail;
     }
     err = dps310_get_oversampling_t(dev, &orig_oversmapling_t);
     if (err != ESP_OK)
     {
         ESP_LOGE(TAG, "dps310_get_oversampling_t(): %s", esp_err_to_name(err));
-        goto get_oversampling_fail;
+        goto get_settings_fail;
+    }
+    err = dps310_get_t_shift(dev, &orig_t_shift);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "dps310_get_t_shift(): %s", esp_err_to_name(err));
+        goto get_settings_fail;
+    }
+    err = dps310_get_p_shift(dev, &orig_p_shift);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "dps310_get_p_shift(): %s", esp_err_to_name(err));
+        goto get_settings_fail;
+    }
+    err = dps310_get_mode(dev, &orig_mode);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "dps310_get_mode(): %s", esp_err_to_name(err));
+        goto get_settings_fail;
     }
 
-    /* modify oversampling values for accuracy */
+    /* oversampling above 8 times requires the result bit-shift, and the
+     * calibration wants the best resolution the chip has */
+    err = dps310_set_t_shift(dev, DPS310_T_SHIFT_ENABLE);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "dps310_set_t_shift(): %s", esp_err_to_name(err));
+        goto fail;
+    }
+    err = dps310_set_p_shift(dev, DPS310_P_SHIFT_ENABLE);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "dps310_set_p_shift(): %s", esp_err_to_name(err));
+        goto fail;
+    }
     err = dps310_set_oversampling_p(dev, DPS310_PM_PRC_64);
     if (err != ESP_OK)
     {
@@ -1133,7 +1407,13 @@ esp_err_t dps310_calibrate_altitude(dps310_t *dev, float altitude_real)
     }
 
     /* calibrate offset */
-    dev->pressure_s = dps310_calc_sea_level_pressure(pressure, altitude_real);
+    err = dps310_calc_sea_level_pressure(pressure, altitude_real, &pressure_s);
+    if (err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "dps310_calc_sea_level_pressure(): %s", esp_err_to_name(err));
+        goto fail;
+    }
+    dev->pressure_s = pressure_s;
     altitude_guess = calc_altitude(pressure, dev->pressure_s);
     dev->offset = altitude_real - altitude_guess;
 
@@ -1144,34 +1424,58 @@ esp_err_t dps310_calibrate_altitude(dps310_t *dev, float altitude_real)
     ESP_LOGI(TAG, "\tReal altitude: %0.2f (m)", altitude_real);
     ESP_LOGI(TAG, "\tOffset: %0.2f (m)", dev->offset);
 fail:
+    restore_err = ESP_OK;
     if (dps310_set_oversampling_t(dev, orig_oversmapling_t) != ESP_OK)
     {
         ESP_LOGW(TAG, "Restoring temperature oversampling failed");
+        restore_err = ESP_FAIL;
     }
     if (dps310_set_oversampling_p(dev, orig_oversmapling_p) != ESP_OK)
     {
         ESP_LOGW(TAG, "Restoring pressure oversampling failed");
+        restore_err = ESP_FAIL;
     }
-get_oversampling_fail:
+    if (dps310_set_t_shift(dev, orig_t_shift) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Restoring temperature shift failed");
+        restore_err = ESP_FAIL;
+    }
+    if (dps310_set_p_shift(dev, orig_p_shift) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Restoring pressure shift failed");
+        restore_err = ESP_FAIL;
+    }
+    if (dps310_set_mode(dev, orig_mode) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Restoring the operation mode failed");
+        restore_err = ESP_FAIL;
+    }
+    if (err == ESP_OK && restore_err != ESP_OK)
+    {
+        /* The calibration itself succeeded, but at least one setting could not
+         * be restored: the sensor now mixes the calibration settings with the
+         * original ones. */
+        err = restore_err;
+    }
+get_settings_fail:
     return err;
 }
 
-
-static float pressure_to_altitude(float pressure, float pressure_s, float *altitude)
+static esp_err_t pressure_to_altitude(float pressure, float pressure_s, float *altitude)
 {
-    esp_err_t err = ESP_FAIL;
+    double value = 0;
 
-    CHECK_ARG(altitude);
-    if (pressure_s == 0)
-    {
-        err = ESP_ERR_INVALID_ARG;
-        goto fail;
-    }
-    *altitude = 44330 * (1.0 - pow(pressure / pressure_s, 0.1903));
-    err = ESP_OK;
+    if (!altitude)
+        return ESP_ERR_INVALID_ARG;
+    if (!isfinite(pressure) || pressure <= 0 || !isfinite(pressure_s) || pressure_s <= 0)
+        return ESP_ERR_INVALID_ARG;
 
-fail:
-    return err;
+    value = 44330.0 * (1.0 - pow((double)pressure / (double)pressure_s, 0.1903));
+    if (!isfinite(value))
+        return ESP_ERR_INVALID_RESPONSE;
+
+    *altitude = (float)value;
+    return ESP_OK;
 }
 
 esp_err_t dps310_calc_altitude(dps310_t *dev, float pressure, float *altitude)

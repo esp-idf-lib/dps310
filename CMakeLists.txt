@@ -22,7 +22,7 @@ idf_component_register(
 
     # components whose header files are #included from any source files in
     # this component, unless already listed in REQUIRES
-    PRIV_REQUIRES esp_idf_lib_helpers i2cdev
+    PRIV_REQUIRES i2cdev
 )
 
 include(eil_ci)
