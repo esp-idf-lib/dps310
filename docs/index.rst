@@ -80,16 +80,16 @@ right shift of the results.
 Modes
 -----
 
-===============================  ======================================
-Mode                             Meaning
-===============================  ======================================
-``DPS310_MODE_STANDBY``          no measurements
-``DPS310_MODE_COMMAND_PRESSURE`` one pressure measurement, then standby
-``DPS310_MODE_COMMAND_TEMPERATURE``  one temperature measurement, then standby
-``DPS310_MODE_BACKGROUND_PRESSURE``  continuous pressure
-``DPS310_MODE_BACKGROUND_TEMPERATURE``  continuous temperature
-``DPS310_MODE_BACKGROUND_ALL``   continuous pressure and temperature
-===============================  ======================================
+======================================  =========================================
+Mode                                    Meaning                                  
+======================================  =========================================
+``DPS310_MODE_STANDBY``                 no measurements                          
+``DPS310_MODE_COMMAND_PRESSURE``        one pressure measurement, then standby   
+``DPS310_MODE_COMMAND_TEMPERATURE``     one temperature measurement, then standby
+``DPS310_MODE_BACKGROUND_PRESSURE``     continuous pressure                      
+``DPS310_MODE_BACKGROUND_TEMPERATURE``  continuous temperature                   
+``DPS310_MODE_BACKGROUND_ALL``          continuous pressure and temperature      
+======================================  =========================================
 
 ``dps310_backgorund_start()`` and ``dps310_backgorund_stop()`` are thin
 wrappers around ``dps310_set_mode()`` with the name stressed.
