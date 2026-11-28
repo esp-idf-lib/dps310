@@ -1,7 +1,7 @@
 ---
 name: dps310
 description: Driver for DPS310 barometric pressure sensor
-version: 1.0.8
+version: 1.0.9
 groups:
   - pressure
   - temperature
@@ -10,7 +10,6 @@ code_owners:
 depends:
   - i2cdev
   - log
-  - esp_idf_lib_helpers
 thread_safe: yes
 license: ISC
 copyrights:

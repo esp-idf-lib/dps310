@@ -1,11 +1,9 @@
 ---
-version: 1.0.8
+version: 1.0.9
 description: Driver for DPS310 barometric pressure sensor
 license: ISC
 dependencies:
   esp-idf-lib/i2cdev:
-    version: "*"
-  esp-idf-lib/esp_idf_lib_helpers:
     version: "*"
 maintainers:
   - Tomoyuki Sakurai (@trombik) <y@trombik.org>

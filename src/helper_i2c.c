@@ -14,9 +14,6 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
-#if !defined(__DPS310__HELPER_I2C__H__)
-#define __DPS310__HELPER_I2C__H__
-
 /* standard headers */
 #include <inttypes.h>
 
@@ -36,16 +33,6 @@ extern "C" {
 #endif
 
 static const char *TAG = "dps310/helper_i2c";
-
-/**
- * @brief Read a single byte from a 8-bit resister without locking,
- */
-inline esp_err_t _read_reg_nolock(i2c_dev_t *dev, uint8_t reg, uint8_t *val);
-
-/**
- * @brief Write a single byte to a 8-bit resister without locking.
- */
-inline esp_err_t _write_reg_nolock(i2c_dev_t *dev, uint8_t reg, uint8_t val);
 
 /* count the number of trailing zero in a value, usually bitmasks. */
 static uint8_t _count_trailing_zero_bits(uint8_t v)
@@ -80,6 +67,20 @@ esp_err_t _read_reg(i2c_dev_t *dev, uint8_t reg, uint8_t *val)
     return ESP_OK;
 }
 
+esp_err_t _read_reg_mask_nolock(i2c_dev_t *dev, uint8_t reg, uint8_t mask, uint8_t *val)
+{
+    uint8_t reg_value = 0;
+
+    CHECK_ARG(dev && val);
+
+    esp_err_t err = _read_reg_nolock(dev, reg, &reg_value);
+    if (err != ESP_OK)
+        return err;
+
+    *val = (reg_value & mask) >> _count_trailing_zero_bits(mask);
+    return ESP_OK;
+}
+
 esp_err_t _read_reg_mask(i2c_dev_t *dev, uint8_t reg, uint8_t mask, uint8_t *val)
 {
     uint8_t reg_value = 0;
@@ -108,7 +109,7 @@ esp_err_t _update_reg_nolock(i2c_dev_t *dev, uint8_t reg, uint8_t mask, uint8_t 
     CHECK(_read_reg_nolock(dev, reg, &reg_value));
 
     n_shift = _count_trailing_zero_bits(mask);
-    if (((reg_value >> n_shift) & val) == val)
+    if (((reg_value & mask) >> n_shift) == val)
     {
         ESP_LOGD(TAG, "register unchanged");
     }
@@ -163,7 +164,8 @@ esp_err_t _wait_for_reg_bits(i2c_dev_t *dev, uint8_t reg, uint8_t mask, uint8_t 
         {
             return ESP_OK;
         }
-        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        TickType_t ticks = pdMS_TO_TICKS(delay_ms);
+        vTaskDelay(ticks ? ticks : 1);
     }
     ESP_LOGE(TAG, "Timeout. delay_ms: %" PRIu16 "max_attempt: %" PRIu8, delay_ms, max_attempt);
     return ESP_ERR_TIMEOUT;
@@ -173,4 +175,3 @@ esp_err_t _wait_for_reg_bits(i2c_dev_t *dev, uint8_t reg, uint8_t mask, uint8_t 
 }
 #endif
 
-#endif // __DPS310__HELPER_I2C__H__

@@ -65,7 +65,7 @@ extern "C" {
 #define DPS310_REVISION_ID  0x00 //!< Revision ID
 
 #define DPS310_AVERAGE_SEA_LEVEL_PRESSURE_hPa   (1013.25) //!< Average sea-level pressure in hPa
-#define DPS310_AVERAGE_SEA_LEVEL_PRESSURE_Pa    (DPS310_AVERAGE_SEA_LEVEL_PRESSURE_hPa * 10) //!< Average sea-level pressure in Pa
+#define DPS310_AVERAGE_SEA_LEVEL_PRESSURE_Pa    (DPS310_AVERAGE_SEA_LEVEL_PRESSURE_hPa * 100) //!< Average sea-level pressure in Pa
 
 /**
  * Mode of DPS310 module operation. See 4.1 Operating Modes.
@@ -311,9 +311,10 @@ typedef struct
     i2c_dev_t i2c_dev;          //!< I2C device descriptor
     uint8_t prod_id;            //!< Product ID
     uint8_t prod_rev;           //!< Product revision
-    uint8_t t_rate;             //!< latest P_rate
-    uint8_t p_rate;             //!< latest T_rate
+    uint8_t t_rate;             //!< latest temperature oversampling, cached for the compensation
+    uint8_t p_rate;             //!< latest pressure oversampling, cached for the compensation
     int32_t t_raw;              //!< latest T_raw
+    uint8_t t_raw_rate;         //!< oversampling of the cached T_raw, 0xFF when there is no valid sample
     dps310_coef_t coef;         //!< coefficients
     float offset;               //!< offset in meter
     float pressure_s;           //!< calculated pressure at sea-level
@@ -348,9 +349,9 @@ typedef struct
 #define DPS310_REG_RESET_FIFO_FLUSH_MASK    (1 << 7)
 #define DPS310_REG_RESET_SOFT_RST_MASK      (0x0f)
 #define DPS310_REG_PRS_CFG_PM_RATE_MASK     (0b111 << 4)
-#define DPS310_REG_PRS_CFG_TMP_RATE_MASK    (0b111 << 4)
+#define DPS310_REG_TMP_CFG_TMP_RATE_MASK    (0b111 << 4)
 #define DPS310_REG_PRS_CFG_PM_PRC_MASK      (0b1111)
-#define DPS310_REG_PRS_CFG_TMP_EXT_MASK     (1 << 7)
+#define DPS310_REG_TMP_CFG_TMP_EXT_MASK     (1 << 7)
 #define DPS310_REG_TMP_CFG_TMP_PRC_MASK     (0b1111)
 #define DPS310_REG_CFG_REG_INT_HL_MASK      (1 << 7)
 #define DPS310_REG_CFG_REG_INT_FIFO_MASK    (1 << 6)
@@ -397,7 +398,7 @@ typedef struct
 
 /* 4.8 FIFO Operation */
 #define DPS310_REG_FIFO     DPS310_REG_PRS_B2   //! Resister address of FIFO.
-#define DPS310_FIFO_EMPTY   (0xff800000)        //! the value of two's complement in the resisters when no measurement is in the FIFO.
+#define DPS310_FIFO_EMPTY   ((int32_t)0xff800000)        //! the value of two's complement in the resisters when no measurement is in the FIFO.
 
 /* See 8.9 Soft Reset and FIFO flush (RESET) */
 #define DPS310_FIFO_FLUSH_VALUE (1 << 7)
@@ -654,7 +655,7 @@ esp_err_t dps310_set_t_shift(dps310_t *dev, dps310_t_shift_mode_t value);
  * @brief Get the status of pressure result bit-shift.
  *
  * @param[in] dev The device descriptor.
- * @param[out] value Current configuration of T_SHIFT.
+ * @param[out] value Current configuration of P_SHIFT.
  * @return `ESP_OK` on success, `ESP_ERR_INVALID_ARG` when `dev` and/or `value` is NULL, or other errors when I2C communication fails.
  */
 esp_err_t dps310_get_p_shift(dps310_t *dev, dps310_p_shift_mode_t *value);
@@ -755,7 +756,12 @@ esp_err_t dps310_enable_fifo(dps310_t *dev, bool enable);
  * @brief Read the raw sensor value from resisters.
  *
  * The real raw value is 2's complement. The function internally converts the
- * value from the 2's complement to uint32_t number.
+ * value from the 2's complement to an `int32_t` number.
+ *
+ * @note The function does not take the device mutex, so a concurrent call on
+ * the same descriptor interleaves with it. `dps310_read_temp()`,
+ * `dps310_read_pressure()` and `dps310_read_fifo()` serialize the whole
+ * exchange themselves.
  *
  * @param[in] dev The device descriptor.
  * @param[in] reg Either `DPS310_REG_TMP_B2` or `DPS310_REG_PRS_B2`.
@@ -774,10 +780,10 @@ esp_err_t dps310_read_raw(dps310_t *dev, uint8_t reg, int32_t *value);
 esp_err_t dps310_read_pressure(dps310_t *dev, float *pressure);
 
 /**
- * @brief Read compensated temperature value after waiting for PRES_RDY bit.
+ * @brief Read compensated pressure value after waiting for PRS_RDY bit.
  *
  * @param[in] dev The device descriptor.
- * @param[in] delay_ms Time in microseconds to wait when the value is not ready.
+ * @param[in] delay_ms Delay in milliseconds between the attempts.
  * @param[in] max_attempt Number of attempt to read.
  * @param[out] pressure Compensated pressure value in Pascal (not hPa).
  * @return `ESP_OK` on success. `ESP_ERR_INVALID_ARG` when `dev` is NULL. ESP_ERR_TIMEOUT when failed to read the measurement within max_attempt, or other errors when I2C communication fails.
@@ -797,7 +803,7 @@ esp_err_t dps310_read_temp(dps310_t *dev, float *temperature);
  * @brief Read compensated temperature value after waiting for TMP_RDY bit.
  *
  * @param[in] dev The device descriptor.
- * @param[in] delay_ms Time in microseconds to wait when the value is not ready.
+ * @param[in] delay_ms Delay in milliseconds between the attempts.
  * @param[in] max_attempt Number of attempt to read.
  * @param[out] temperature Compensated temperature value.
  * @return `ESP_OK` on success. `ESP_ERR_INVALID_ARG` when `dev` is NULL. ESP_ERR_TIMEOUT when failed to read the measurement within max_attempt, or other errors when I2C communication fails.
